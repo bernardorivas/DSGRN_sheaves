@@ -2,7 +2,6 @@
 ### MIT LICENSE 2024 Alex Dowling
 
 import DSGRN
-import DSGRN_utils
 import pychomp
 
 from .Cohomology import *

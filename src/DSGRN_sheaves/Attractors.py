@@ -4,7 +4,7 @@
 import itertools
 import numpy as np
 import pychomp
-import DSGRN_utils
+from ._blowup import gradient_pruning as _gradient_pruning, graph_and_grading as _graph_and_grading
 
 from .Sheaf import *
 
@@ -13,16 +13,8 @@ def build_morse_dict(parameter_complex, stg_dict, prune_grad='none'):
     morse_dict = {}
     for cell in parameter_complex.vertices():
         stg = stg_dict[cell]
-        (scc_dag, graded_comp) = pychomp.FlowGradedComplex(stg.complex(), 
-                                                           stg.adjacencies())
-        connection_matrix = pychomp.ConnectionMatrix(graded_comp)
-        if prune_grad == 'all' or (prune_grad == 'some' and cell.dim == dim):
-            morse_graph = DSGRN_utils.MorseGraph(stg, scc_dag, graded_comp, 
-                                                 connection_matrix)
-        else:
-            morse_graph = DSGRN_utils.MorseGraph(stg, scc_dag, graded_comp, 
-                                                 connection_matrix, False)
-        morse_dict.update({cell : morse_graph})
+        prune = _gradient_pruning(prune_grad, cell, dim)
+        morse_dict[cell], _ = _graph_and_grading(stg, prune)
     return morse_dict
 
 def morse_nodes_from_section(shf, morse_dict, section):
@@ -30,7 +22,12 @@ def morse_nodes_from_section(shf, morse_dict, section):
     section_morse_nodes = {}
     for cell in shf.grading[0]:
         m = len(shf.stalk(cell))
-        stalk_list = list(morse_dict[cell].vertices())
+        if shf.morse_grades is None:
+            stalk_list = list(morse_dict[cell].vertices())
+        else:
+            stalk_list = shf.morse_grades[cell]
+            if not set(stalk_list) <= morse_dict[cell].vertices():
+                raise ValueError("Use the same maps and pruning for the sheaf and Morse graphs.")
         stalk_nodes = [stalk_list[i] for i in range(m) if section[n+i] != 0]
         section_morse_nodes.update({cell : stalk_nodes})
         n = n + m

@@ -6,7 +6,6 @@
 ### isomorphism algorithm and its application to biochemical data."
 
 import DSGRN
-import DSGRN_utils
 from math import inf
 from time import time
 from sys import stdout
@@ -172,24 +171,28 @@ class BifurcationQuery:
         from the multiprocess python package.
     """
 
+    def _stability(self):
+        """Grade the original parameter indices by the number of F3 sinks."""
+        return DSGRN.Blowup.StabilityQuery(
+            self.parameter_graph.network(), level=3, legacy=False)
+
     def assemble_grading(self, param_grading):
         # Compute a stability query for grading if specified
         if param_grading == "stability":
-            self.param_grading = DSGRN_utils.StabilityQuery(
-                                 self.parameter_graph.network())
+            self.param_grading = self._stability()
         else:
-            self.param_grading = param_grading
-        param_list = list(range(self.parameter_graph.size()))
-        # Ensure every parameter is graded at least -inf
-        self.param_grading.update({-inf : [i for i in param_list 
-                                   if all([i not in self.param_grading[grade] 
-                                   for grade in self.param_grading.keys()])]})
-        # Associate to each parameter the maximum grade it belongs to
-        self.param_grade_dict = {i : max(
-                                 [grade for grade in self.param_grading.keys() 
-                                  if i in self.param_grading[grade]]) 
-                                 for i in param_list}
-   
+            # A caller may reuse a table of selected indices in multiple queries.
+            self.param_grading = param_grading.copy()
+        # Preserve global parameter IDs even for a sparse stability table.
+        # General hysteresis can assign more than one grade per parameter.
+        # Iterating each group once avoids repeatedly searching long lists.
+        self.param_grade_dict = dict.fromkeys(range(self.parameter_graph.size()), -inf)
+        for grade, indices in self.param_grading.items():
+            for index in indices:
+                self.param_grade_dict[index] = max(self.param_grade_dict[index], grade)
+        self.param_grading[-inf] = [i for i, grade in self.param_grade_dict.items()
+                                    if grade == -inf]
+
     def assemble_graph(self, vertices, edges, match_grading):
         self.match_grading = match_grading
         # Ensure every vertex is graded at least -inf

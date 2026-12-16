@@ -1,11 +1,10 @@
-import DSGRN_utils
-from .BifurcationQuery import *
+from .BifurcationQuery import BifurcationQuery
 
 class HysteresisQuery(BifurcationQuery):
 
     def __init__(self, parameter_graph, param_stability=None):
         if param_stability is None:
-            param_stability = DSGRN_utils.StabilityQuery(parameter_graph.network())
+            param_stability = "stability"
         
         vertices = ['a','b','c']
         edges = [('a','b'), ('b','c')]

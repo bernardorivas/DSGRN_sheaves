@@ -1,195 +1,194 @@
 ### Continuation.py
 ### MIT LICENSE 2024 Alex Dowling
 
-import DSGRN
-import DSGRN_utils
-import pychomp
-from itertools import product, combinations
+from itertools import combinations
+from operator import index as _index
 
-from .Sheaf import *
-from .Cohomology import *
-from .CechCell import *
+import DSGRN
+import numpy as np
+import pychomp
+
+from .CechCell import CechCell, top_cech_cell
+from .Sheaf import Sheaf
+from ._blowup import gradient_pruning as _gradient_pruning, morse_supports as _morse_supports
+
+
+class _FaceGraph:
+    """Cubical transition graph without an arbitrary endpoint's wall labels."""
+
+    def __init__(self, grid, level):
+        self.blowup_complex = grid
+        self.dim = grid.dimension()
+        self.level = level
+        self.legacy = False
+        self.digraph = pychomp.DiGraph()
+        for x in grid(self.dim):
+            self.digraph.add_vertex(x)
+
+    def complex(self):
+        return self.blowup_complex
+
+    def adjacencies(self):
+        return self.digraph.adjacencies
+
+    def adjacency_lists(self):
+        return self.digraph.adjacency_lists
+
+    def digraph_verts(self):
+        return self.digraph.vertices()
+
+    def digraph_edges(self):
+        return self.digraph.edges()
+
+
+def _grid_boxes(parameter_graph):
+    network = parameter_graph.network()
+    # Ordinary thresholds, one dummy threshold for a leaf, plus the padding.
+    return [2 * (max(1, len(network.outputs(n))) + 2) for n in range(network.size())]
+
 
 def blank_stg(parameter_graph):
-    """Inputs a DSGRN parameter graph. 
+    """Allocate just the common cubical grid and empty outgoing rows."""
+    return _FaceGraph(pychomp.CubicalComplex(_grid_boxes(parameter_graph)), None)
 
-        Outputs a CubicalBlowupGraph object with no adjacencies for its 
-        multivalued map.
-    """
-    
-    # FIX THIS: the initialization of stg builds the trivial multivalued map 
-    # instead of the empty one
-    parameter = parameter_graph.parameter(0)
-    stg = DSGRN_utils.CubicalBlowupGraph(parameter=parameter, level=0)
-    
-    stg.digraph.graph_vertices = set(stg.blowup_complex(stg.dim))
-    stg.digraph.adjacency_lists = {cell : set() 
-                                   for cell in stg.blowup_complex(stg.dim)}
-    return stg
 
 def stg_union(stg_list, parameter_graph):
-    """ Inputs a list of CubicalBlowupGraph objects with the same 
-        sets of vertices. 
-        
-        Outputs a CubicalBlowupGraph object whose digraph is
-        the union of those from the complexes of given list.
-    """
+    """Union the given rook-field transitions row by row on the common grid.
 
-    total_stg = blank_stg(parameter_graph)
-    # For each vertex
-    for v in total_stg.digraph.vertices():
-        # get the adjacencies from ALL of the complexes
-        all_v_adjacencies = [stg.digraph.adjacency_lists[v] 
-                             for stg in stg_list]
-        # and add them to the adjacencies in total_stg
-        total_stg.digraph.adjacency_lists[v].update(*all_v_adjacencies)
-    return total_stg
-
-def build_parameter_complex(parameter_graph, parameter_indices = None, 
-                            dim = None, length_cap = 2, level = 3):
-    """ Inputs a DSGRN parameter graph, a collection of parameter indices, and
-        a maximum dimension. 
-        
-        Outputs a directed acyclic graph of keys, and
-        a dictionary of CubicalBlowupGraph objects.
+    The returned graph has no endpoint labelling. Its SCCs and grading are
+    computed from the union itself when constructing the sheaf.
     """
-    
-    # Initialize ingredients for parameter complex
+    graphs = list(stg_list)
+    if not graphs:
+        return blank_stg(parameter_graph)
+    boxes = _grid_boxes(parameter_graph)
+    levels = set()
+    for stg in graphs:
+        if not isinstance(stg, (DSGRN.Blowup.CubicalBlowupGraph, _FaceGraph)) or stg.legacy:
+            raise ValueError("Expected cubical rook-field maps with legacy=False")
+        if stg.complex().boxes() != boxes:
+            raise ValueError("All transition graphs must use the parameter graph's cubical grid")
+        if stg.level is not None:
+            levels.add(stg.level)
+    if len(levels) > 1:
+        raise ValueError("Cannot union different rook-field levels")
+    result = _FaceGraph(graphs[0].complex(), next(iter(levels), None))
+    rows = [stg.adjacency_lists() for stg in graphs]
+    for x, row in result.adjacency_lists().items():
+        for source in rows:
+            row.update(source[x])
+    return result
+
+
+def build_parameter_complex(parameter_graph, parameter_indices=None, dim=None,
+                            length_cap=2, level=3):
+    """Return the parameter-cell DAG and the rook-field map on each cell.
+
+    Top cells use the requested cubical rule level (F3 by default). Each
+    lower cell receives the union of the incident endpoint maps. Supply
+    selected indices for a local computation on a large parameter graph.
+    """
     param_dim = parameter_graph.dimension()
-    if parameter_indices is None: 
-        parameter_indices = set(range(parameter_graph.size()))
-    if dim is None: 
+    if dim is None:
         dim = param_dim
-    top_cells = {}
-    parameter_complex = pychomp.DirectedAcyclicGraph()
-    stg_dict = {}
+    if parameter_indices is None:
+        parameter_indices = range(parameter_graph.size())
+    indices = sorted({_index(i) for i in parameter_indices})
+    if not indices or indices[0] < 0 or indices[-1] >= parameter_graph.size():
+        raise ValueError("Provide at least one parameter and use valid parameter indices")
+    if dim < 0:
+        raise ValueError("The dimension must be nonnegative")
+    if level not in range(5):
+        raise ValueError("Expected a cubical rule level from 0 to 4")
 
-    # Build the top dimensional cells and their state transition graphs first
-    for index in parameter_indices:
-        parameter = parameter_graph.parameter(index)
-        cell = top_cech_cell(parameter_graph, index, dim)
-        # Keep top_cells so we don't have to build them again later
-        top_cells.update({index : cell})
-        parameter_complex.add_vertex(cell)
-        stg_dict.update({cell : DSGRN_utils.CubicalBlowupGraph(
-                                parameter=parameter, level=level)})
+    pc = pychomp.DirectedAcyclicGraph()
+    top = {}
+    stgs = {}
+    for i in indices:
+        cell = top[i] = top_cech_cell(parameter_graph, i, dim)
+        pc.add_vertex(cell)
+        stgs[cell] = DSGRN.Blowup.CubicalBlowupGraph(
+            parameter_graph.parameter(i), level=level, legacy=False)
 
-    # Build the remaining cells from the top down (BFS ordering)
-    for codim, index in product(range(1, dim+1), parameter_indices):
-        top_cell = top_cells[index]
-        adj_indices = list(set(parameter_indices).intersection(
-                           parameter_graph.adjacencies(index, "codim1")))
-        # If there aren't enough adjacent indices to coarsen with, 
-        # stick in some copies of the top index
-        adj_indices = adj_indices + max(0, dim - len(adj_indices) + 1)*[index]
+    # Preserve the Cech construction, including the one-sided boundary cells.
+    # A face can be reached by several joins. Collect all sources first so
+    # even a high-dimensional face is materialized only once.
+    neighbors = {}
+    for i in indices:
+        adjacent = sorted(j for j in parameter_graph.adjacencies(i, "codim1") if j in top)
+        neighbors[i] = adjacent + [i] * max(0, dim + 1 - len(adjacent))
+    sources = {}
+    for codim in range(1, dim + 1):
+        for i in indices:
+            for combo in combinations(neighbors[i], codim):
+                others = [top[j] for j in combo]
+                cells = others + [top[i]]
+                if codim >= length_cap and any(
+                    len({c[d] for c in cells}) > length_cap for d in range(param_dim)
+                ):
+                    continue
+                joined = top[i].join(others, dim - codim)
+                cell = joined.permute()
+                pc.add_vertex(cell)
+                sources.setdefault(cell, set()).update((i, *combo))
+                for child in joined.get_child_cells():
+                    child = child.permute()
+                    if child in pc.vertices():
+                        pc.add_edge(cell, child)
+                expanded = CechCell(cell.inequality_sets, cell.dim + 1, cell.labels)
+                if expanded in pc.vertices():
+                    pc.add_edge(cell, expanded)
 
-        # Iterate through each combination of adjacent parameter indices to 
-        # build the lower dimensional cells
-        for combo in combinations(adj_indices, codim):
-            # Get the CechCells corresponding to each index in the combination
-            adj_cells = [top_cells[index] for index in combo]
-            cells = adj_cells + [top_cell]
-            # If the number of inequalities for a particular factor graph 
-            # exceeds the length cap, skip this combination
-            if (len(combo) >= length_cap and 
-                any(len({cell[d] for cell in cells}) > length_cap
-                    for d in range(param_dim))):
-                continue
-                
-            # Build the CechCell corresponding to this combination
-            cell_join = top_cell.join(adj_cells, dim - codim)
-            # Each adjacent parameter's partial orders define a permutation 
-            # from those at index to those at the adjacent index. Close the 
-            # set of allowed partial orders under these permutations
-            cell = cell_join.permute()
-            parameter_complex.add_vertex(cell)
-            
-            # Get the CubicalBlowupGraph for all cells
-            cell_stgs = [stg_dict[cell] for cell in cells]
-            if cell in stg_dict:
-                cell_stgs.append(stg_dict[cell])
-            # and build a new CubicalBlowupGraph from their union
-            stg_dict.update({cell : stg_union(cell_stgs, parameter_graph)})
+    # Process higher cells first, including children reached via other joins.
+    for cell, ids in sources.items():
+        for child in pc.adjacencies(cell):
+            if child in sources:
+                ids.update(sources[child])
+        maps = [stgs[top[i]] for i in sorted(ids)]
+        stgs[cell] = maps[0] if len(maps) == 1 else stg_union(maps, parameter_graph)
+    return pc, stgs
 
-            # Find all children of the cell
-            child_cells = set(cell_join.get_child_cells())
-            child_cells &= parameter_complex.vertices()
-            for child_cell in child_cells:
-                # and add an the corresponding order relations
-                parameter_complex.add_edge(cell, child_cell.permute())
-            # If it exists, add order relation for higher dimensional cell 
-            # with the same inequalities
-            expand_cell = CechCell(cell.inequality_sets, cell.dim + 1, 
-                                   cell.labels)
-            if expand_cell in stg_dict:
-                parameter_complex.add_edge(cell, expand_cell)
-
-    return parameter_complex, stg_dict
 
 def morse_restriction(stalk_0, stalk_1):
-    """ Inputs a two lists of morse sets. 
-    
-        Outputs the matrix which maps a morse set in stalk_0 to the 
-        sum of morse sets in stalk_1 which are contained in it.
-    """
+    """Rows index target sets and columns index source sets containing them."""
+    return [[int(target.issubset(source)) for source in stalk_0] for target in stalk_1]
 
-    # Initialize matrix of zeroes
-    R = [[0 for s0 in stalk_0] for s1 in stalk_1]
-    # For each matrix entry, 
-    for j, morse_0 in enumerate(stalk_0):      
-        for i, morse_1 in enumerate(stalk_1):
-            # if the morse set at index i in morse_1 is a subset of
-            # the morse set at index j in morse_0,
-            if morse_1.issubset(morse_0):
-                # set the entry to 1
-                R[i][j] = 1
-    return R
+
+def _restriction_matrix(source, target):
+    """Exploit disjoint SCC supports to find the one possible parent per row."""
+    owners = {x: j for j, cells in enumerate(source) for x in cells}
+    matrix = np.zeros((len(target), len(source)), dtype=np.uint8)
+    for i, cells in enumerate(target):
+        j = owners.get(next(iter(cells)))
+        if j is not None and cells.issubset(source[j]):
+            matrix[i, j] = 1
+    return matrix
+
 
 def attractor_sheaf(parameter_complex, stg_dict, prune_grad='none'):
-    """ Inputs a directed acyclic graph of keys and a dictionary of 
-        RookRulesCubicalComplex objects with the same set of vertices. 
-        
-        Optional string argument prune_grad:
-        - prune_grad = 'none' : never prune gradient directions
-        - prune_grad = 'some' : prune gradient directions for top cells
-        - prune_grad = 'all'  : prune all gradient directions
-        
-        Outputs the attractor sheaf on the corresponding poset.
-        """
-    
-     # Initialize ingredients for a sheaf
-    dim = max([cell.dim for cell in parameter_complex.vertices()])
-    stalk_dict = {}
-    restr_dict = {}
-    grading = [set() for i in range(dim+1)]
+    """Build the GF(2) sheaf of Morse-set supports and containment maps.
 
-    # 
-    for cell, stg in stg_dict.items():
-        # Build the connection matrix for the cell's state transition graph
-        (scc_dag, graded_complex) = pychomp.FlowGradedComplex(stg.complex(), 
-                                                              stg.digraph.adjacencies)
-        connection_matrix = pychomp.ConnectionMatrix(graded_complex)
-        # Prune gradient directions if optional prune_grad argument is supplied
-        if prune_grad == 'all' or (prune_grad == 'some' and cell.dim == dim):
-            morse_graph = DSGRN_utils.MorseGraph(stg, scc_dag, graded_complex, 
-                                                 connection_matrix)
-        else:
-            morse_graph = DSGRN_utils.MorseGraph(stg, scc_dag, graded_complex, 
-                                                 connection_matrix, False)
-        # Load the list of Morse sets into the cell's stalk
-        morse_sets = [frozenset({c for c in stg.digraph.vertices() 
-                                 if graded_complex.value(c) == M}) 
-                      for M in morse_graph.vertices()]
-        stalk_dict.update({cell : morse_sets})
-        # Specify the grading on the cell
+    Use 'some' for gradient pruning on top parameter cells only. The default
+    'none' preserves unpruned stalks. 'all' requires a single labelling at
+    every cell and is undefined on a union of distinct endpoint maps.
+    """
+    dim = max(cell.dim for cell in parameter_complex.vertices())
+    grading = [set() for _ in range(dim + 1)]
+    stalks = {}
+    grades = {}
+    # A one-sided boundary may have precisely the same map and pruning as
+    # its endpoint. Reuse that result within this construction only.
+    supports = {}
+    for cell in parameter_complex.vertices():
+        stg = stg_dict[cell]
+        prune = _gradient_pruning(prune_grad, cell, dim)
+        key = (stg, prune)
+        if key not in supports:
+            supports[key] = _morse_supports(stg, prune)
+        groups = supports[key]
+        grades[cell] = sorted(groups)
+        stalks[cell] = [groups[v] for v in grades[cell]]
         grading[cell.dim].add(cell)
-
-    # For each incident pair of cells,
-    for (cell_0, cell_1) in parameter_complex.edges():
-        # build the restriction map
-        R = morse_restriction(stalk_dict[cell_0], stalk_dict[cell_1])
-        # and load it into restr_dict
-        restr_dict.update({(cell_0, cell_1) : R})
-         
-    return Sheaf(pychomp.Poset(parameter_complex), grading, stalk_dict, 
-                 restr_dict)
+    restrictions = {(a, b): _restriction_matrix(stalks[a], stalks[b])
+                    for a, b in parameter_complex.edges()}
+    return Sheaf(pychomp.Poset(parameter_complex), grading, stalks, restrictions, morse_grades=grades)

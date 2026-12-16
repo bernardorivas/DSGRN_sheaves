@@ -1,8 +1,8 @@
 ### ParameterComplexFigure.py
 ### MIT LICENSE 2024 Alex Dowling
 
-import DSGRN_utils
-import pychomp
+from DSGRN.Blowup import PlotMorseSets
+from .._blowup import graph_and_grading as _graph_and_grading, group_cells as _group_cells
 from math import ceil
 from numpy import array
 
@@ -16,33 +16,28 @@ def plot_stg(stg, morse_sets=None, plot_bdry_cells=True, prune_grad=False,
         Builds matplotlib figure  which shows the Morse sets and state 
         transition graph. """
     
-    (scc_dag, graded_complex) = pychomp.FlowGradedComplex(
-                                        stg.complex(), 
-                                        stg.digraph.adjacencies)
-    connection_matrix = pychomp.ConnectionMatrix(graded_complex)
-    morse_graph = DSGRN_utils.MorseGraph(stg, scc_dag, graded_complex, 
-                                         connection_matrix, prune_grad)
+    morse_graph, graded_complex = _graph_and_grading(stg, prune_grad)
     if morse_sets is not None:
-        all_morse_sets = [frozenset({c for c in stg.digraph.vertices() 
-                                     if graded_complex.value(c) == M}) 
-                          for M in morse_graph.vertices()]
-        morse_nodes = [all_morse_sets.index(M) for M in morse_sets]
+        groups = _group_cells(stg, morse_graph, graded_complex)
+        # PlotMorseSets expects the local display ID, not the grade or
+        # the position in the (possibly cleaned) stalk.
+        display_ids = {xs: morse_graph.vertex_label(v)[0] for v, xs in groups.items()}
+        morse_nodes = [display_ids[frozenset(xs)] for xs in morse_sets]
     else:
         morse_nodes = None
-    
+
     saveable = False
-    if not ax:
+    if ax is None:
         fig, ax = plt.subplots(figsize=figsize)
         saveable = fname is not None
     if label:
         ax.title.set_text(label)
-    DSGRN_utils.PlotMorseSets(morse_graph, stg, graded_complex, ax=ax, 
-                              morse_nodes=morse_nodes, 
-                              plot_bdry_cells=plot_bdry_cells)
+    PlotMorseSets(morse_graph, stg, graded_complex, ax=ax,
+                  morse_nodes=morse_nodes, plot_bdry_cells=plot_bdry_cells)
     if saveable:
         fig.savefig(fname=fname)
     if not visible:
-        plt.close(fig)
+        plt.close(ax.figure)
 
 class ParameterComplexFigure:
 
@@ -97,7 +92,7 @@ class ParameterComplexFigure:
         self.clean_axs()
         
         if fname:
-            self.fig.savefig(fname=self.fname)
+            self.fig.savefig(fname=fname)
         if not self.visible:
             plt.close(self.fig)
 

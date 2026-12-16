@@ -20,12 +20,15 @@ class Sheaf:
     """
     # Currently only supports sheaves of vector spaces over Z2
     
-    def __init__(self, P, grading, stalk_dict, restr_dict):
+    def __init__(self, P, grading, stalk_dict, restr_dict, morse_grades=None):
         self.P = P
         self.grading = grading
 
         self.GF = galois.GF(2)
         self.stalk_dict = stalk_dict
+        # Position in a stalk can change when zero columns are removed.
+        # Each entry records the actual SCC grade on that cell's own map.
+        self.morse_grades = morse_grades
         self.restr_dict = {}
         for (p1, p2) in restr_dict:
             self.restr_dict.update({(p1, p2) : 
@@ -69,8 +72,7 @@ def build_coboundary_map(shf, k):
                          for cell in shf.grading[k]])
     cochainRank_2 = sum([len(shf.stalk(cell)) 
                          for cell in shf.grading[k+1]])     
-    D = shf.GF([[0 for i in range(cochainRank_1)] 
-                for j in range(cochainRank_2)])   
+    D = shf.GF.Zeros((cochainRank_2, cochainRank_1))
     
     col = 0
     for cell_1 in shf.grading[k]:
@@ -136,34 +138,23 @@ def clean_stalks(shf):
     keep = {cell : list(range(len(shf.stalk(cell)))) 
             for cell in grading[dim]}
     
-    # Look at stalks descending in dimension
-    # Skip the top cells
-    for codim in range(1,dim+1):
-        for cell_1 in grading[dim-codim]:
-            # Keep indices of elements in the stalk at cell_1 
-            # which don't map to zero for at least one restriction map
-            keep[cell_1] = []
-            n = len(shf.stalk(cell_1))
-            # Iterate through incident cells
-            for cell_2 in P.children(cell_1):
-                # Get restriction map
-                R = shf.restr_dict[(cell_1, cell_2)]
-                for j in range(n):
-                    # Don't check an index if it's already being kept
-                    if j in keep[cell_1]:
-                        continue
-                    # Keep the index if jth column of restriction map 
-                    # has a nonzero entry
-                    if any([R[i][j] != 0 for i in keep[cell_2]]):
-                        keep[cell_1].append(j)
-            keep[cell_1].sort()
-            
-            # New stalk consists of elements of old stalk whose index is kept
-            stalk_dict[cell_1] = [shf.stalk(cell_1)[i] for i in keep[cell_1]]
-            # Shrink domain and range for new restriction maps
-            for cell_2 in P.children(cell_1):
-                R = shf.restr_dict[(cell_1, cell_2)]
-                restr_dict[(cell_1, cell_2)] = [[R[i][j] for j in keep[cell_1]]
-                                                 for i in keep[cell_2]]
-            
-    return Sheaf(P, grading, stalk_dict, restr_dict)
+    # Remove columns vanishing on every retained row at the next level.
+    # Slice the original matrices so the basis order and empty dimensions
+    # stay consistent with the recorded SCC grades.
+    for cells in reversed(grading[:-1]):
+        for source in cells:
+            nonzero = np.zeros(len(shf.stalk(source)), dtype=bool)
+            for target in P.children(source):
+                matrix = np.asarray(shf.restr_dict[source, target])
+                nonzero |= matrix[keep[target], :].any(axis=0)
+            keep[source] = np.flatnonzero(nonzero).tolist()
+            stalk_dict[source] = [shf.stalk(source)[i] for i in keep[source]]
+            for target in P.children(source):
+                R = shf.restr_dict[source, target]
+                restr_dict[source, target] = R[np.ix_(keep[target], keep[source])]
+
+    grades = None
+    if shf.morse_grades is not None:
+        grades = {cell: [shf.morse_grades[cell][i] for i in indices]
+                  for cell, indices in keep.items()}
+    return Sheaf(P, grading, stalk_dict, restr_dict, morse_grades=grades)

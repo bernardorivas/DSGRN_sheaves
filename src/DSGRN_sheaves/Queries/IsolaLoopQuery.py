@@ -1,11 +1,10 @@
-import DSGRN_utils
-from .BifurcationQuery import *
+from .BifurcationQuery import BifurcationQuery
 
 class IsolaLoopQuery(BifurcationQuery):
 
     def __init__(self, parameter_graph, param_stability=None):
         if param_stability is None:
-            param_stability = DSGRN_utils.StabilityQuery(parameter_graph.network())
+            param_stability = "stability"
     
         vertices = ['a','b','c','d']
         edges = [('a','b'), ('b','c'), ('c','d'), ('a','d')]

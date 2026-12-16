@@ -1,5 +1,4 @@
 import DSGRN
-import DSGRN_utils
 import numpy as np
 import galois
 from numpy.linalg import matrix_rank
@@ -15,8 +14,7 @@ class GeneralHysteresisQuery(BifurcationQuery):
 
     def build_grading(self, param_stability):
         if param_stability is None:
-            param_stability = DSGRN_utils.StabilityQuery(
-                                          self.parameter_graph.network())
+            param_stability = self._stability()
         num_indices = self.parameter_graph.size()
         self.param_grading = {-1 : [i for i in range(num_indices)]}
         self.param_grading.update({1 : []})
